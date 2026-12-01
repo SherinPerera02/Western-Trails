@@ -23,37 +23,37 @@ class FavoriteTest extends TestCase
         parent::setUp();
 
         $this->userA = User::factory()->create([
-            'role'   => 'tourist',
+            'role' => 'tourist',
             'status' => 'active',
         ]);
 
         $this->userB = User::factory()->create([
-            'role'   => 'tourist',
+            'role' => 'tourist',
             'status' => 'active',
         ]);
 
         $category = Category::factory()->create(['status' => 'active']);
 
         $this->activePlace1 = Attraction::factory()->create([
-            'name'        => 'Richmond Castle Kalutara',
-            'status'      => 'active',
-            'latitude'    => 6.5840,
-            'longitude'   => 79.9710,
+            'name' => 'Richmond Castle Kalutara',
+            'status' => 'active',
+            'latitude' => 6.5840,
+            'longitude' => 79.9710,
             'distance_km' => 14.5,
         ]);
         $this->activePlace1->categories()->attach($category->id);
 
         $this->activePlace2 = Attraction::factory()->create([
-            'name'        => 'Panadura Beach Park',
-            'status'      => 'active',
-            'latitude'    => 6.7133,
-            'longitude'   => 79.9026,
+            'name' => 'Panadura Beach Park',
+            'status' => 'active',
+            'latitude' => 6.7133,
+            'longitude' => 79.9026,
             'distance_km' => 1.2,
         ]);
         $this->activePlace2->categories()->attach($category->id);
 
         $this->inactivePlace = Attraction::factory()->create([
-            'name'   => 'Secret Inactive Cave',
+            'name' => 'Secret Inactive Cave',
             'status' => 'inactive',
         ]);
     }
@@ -81,7 +81,7 @@ class FavoriteTest extends TestCase
             ->assertJsonPath('place_id', $this->activePlace1->id);
 
         $this->assertDatabaseHas('favorites', [
-            'user_id'       => $this->userA->id,
+            'user_id' => $this->userA->id,
             'attraction_id' => $this->activePlace1->id,
         ]);
 
@@ -118,7 +118,7 @@ class FavoriteTest extends TestCase
         $responseNonExistent->assertStatus(404);
 
         $this->assertDatabaseMissing('favorites', [
-            'user_id'       => $this->userA->id,
+            'user_id' => $this->userA->id,
             'attraction_id' => $this->inactivePlace->id,
         ]);
     }
@@ -136,7 +136,7 @@ class FavoriteTest extends TestCase
             ->assertJsonPath('favorited', false);
 
         $this->assertDatabaseMissing('favorites', [
-            'user_id'       => $this->userA->id,
+            'user_id' => $this->userA->id,
             'attraction_id' => $this->activePlace1->id,
         ]);
 
@@ -168,7 +168,7 @@ class FavoriteTest extends TestCase
         $responseAIds->assertOk()
             ->assertExactJson([
                 'data' => [$this->activePlace1->id],
-                'ids'  => [$this->activePlace1->id],
+                'ids' => [$this->activePlace1->id],
             ]);
 
         // User B requests GET /api/favorites
@@ -227,7 +227,7 @@ class FavoriteTest extends TestCase
         $idsResponse->assertOk()
             ->assertExactJson([
                 'data' => [$this->activePlace1->id],
-                'ids'  => [$this->activePlace1->id],
+                'ids' => [$this->activePlace1->id],
             ]);
     }
 }
