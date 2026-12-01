@@ -3,17 +3,13 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import {
-  Calendar,
   Compass,
   MapPin,
   Save,
   Trash2,
   FolderOpen,
-  ArrowRight,
-  Clock,
-  Navigation,
-  AlertCircle,
   LogIn,
+  Plus,
   X,
 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
@@ -30,15 +26,15 @@ export default function PlannerPage() {
   const { user } = useAuth();
   const {
     currentPlan,
+    newPlanMeta,
     loading,
     saving,
-    totalItemsCount,
     reorderItems,
     removeFromPlan,
     updatePlanMeta,
     updateItemDetails,
+    startNewPlan,
     clearPlan,
-    saveCurrentDraftToAccount,
   } = usePlan();
 
   const [planName, setPlanName] = useState("My Day Trip");
@@ -46,27 +42,39 @@ export default function PlannerPage() {
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [showGuestAuthPrompt, setShowGuestAuthPrompt] = useState(false);
 
-  // Sync plan title and date when plan changes
+  // Sync plan title and date when active plan or new-plan metadata changes
   useEffect(() => {
     if (currentPlan) {
       setPlanName(currentPlan.plan_name || "My Day Trip");
       setVisitDate(currentPlan.visit_date || "");
+    } else {
+      setPlanName(newPlanMeta?.plan_name || "My Day Trip");
+      setVisitDate(newPlanMeta?.visit_date || "");
     }
-  }, [currentPlan]);
+  }, [currentPlan, newPlanMeta]);
 
-  // Today's date formatted as YYYY-MM-DD for datepicker min restriction
-  const today = new Date().toISOString().split("T")[0];
+  // Today's local date formatted as YYYY-MM-DD for datepicker min restriction
+  const now = new Date();
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(
+    2,
+    "0"
+  )}-${String(now.getDate()).padStart(2, "0")}`;
 
   const handleNameBlur = () => {
     const trimmed = planName.trim() || "My Day Trip";
     setPlanName(trimmed);
-    updatePlanMeta(trimmed, visitDate || null);
+    const activeName = currentPlan
+      ? currentPlan.plan_name || "My Day Trip"
+      : newPlanMeta?.plan_name || "My Day Trip";
+    if (trimmed !== activeName) {
+      updatePlanMeta(trimmed, visitDate || null);
+    }
   };
 
   const handleDateChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const dateVal = e.target.value;
     setVisitDate(dateVal);
-    updatePlanMeta(planName, dateVal || null);
+    updatePlanMeta(planName.trim() || "My Day Trip", dateVal || null);
   };
 
   const handleMoveUp = (index: number) => {
@@ -139,7 +147,7 @@ export default function PlannerPage() {
             </div>
 
             {/* Quick Actions Bar */}
-            <div className="flex items-center gap-2.5 shrink-0">
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
               {user && (
                 <Link
                   href="/planner/saved"
@@ -148,6 +156,17 @@ export default function PlannerPage() {
                   <FolderOpen className="h-4 w-4 text-[#174D44]" />
                   <span>Saved Plans</span>
                 </Link>
+              )}
+
+              {user && stopsCount > 0 && (
+                <button
+                  type="button"
+                  onClick={startNewPlan}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#174D44]/30 bg-[#EFE9DC]/70 px-3.5 py-2.5 text-xs font-semibold text-[#174D44] hover:bg-[#E5DEC9] transition-colors"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>New Plan</span>
+                </button>
               )}
 
               {stopsCount > 0 && (
@@ -185,7 +204,61 @@ export default function PlannerPage() {
             <p className="font-serif text-lg font-bold text-[#1E2421]">Loading your visit plan...</p>
           </div>
         ) : stopsCount === 0 ? (
-          <PlannerEmptyState />
+          <div className="mx-auto max-w-3xl space-y-6">
+            {/* Optional New Plan Name & Date setup before adding stops */}
+            <div className="rounded-2xl border border-[#E8E2D5] bg-white p-5 shadow-xs">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <span className="text-xs font-bold uppercase tracking-wider text-[#174D44]">
+                  New Visit Plan
+                </span>
+                <span className="text-xs text-[#736B5E]">
+                  Set a title &amp; date, then add stops from Places or Map
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-4">
+                <div className="sm:col-span-7">
+                  <label
+                    htmlFor="new-plan-name"
+                    className="block text-xs font-bold uppercase tracking-wider text-[#736B5E] mb-1"
+                  >
+                    Plan Name
+                  </label>
+                  <input
+                    id="new-plan-name"
+                    type="text"
+                    maxLength={100}
+                    value={planName}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setPlanName(val);
+                      updatePlanMeta(val, visitDate || null);
+                    }}
+                    onBlur={handleNameBlur}
+                    placeholder="e.g. Saturday Southern Coast Trail"
+                    className="w-full rounded-xl border border-[#D8D2C5] bg-[#FBF9F4] px-3.5 py-2 text-sm font-semibold text-[#1E2421] focus:border-[#174D44] focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#174D44]"
+                  />
+                </div>
+                <div className="sm:col-span-5">
+                  <label
+                    htmlFor="new-plan-date"
+                    className="block text-xs font-bold uppercase tracking-wider text-[#736B5E] mb-1"
+                  >
+                    Visit Date (Optional)
+                  </label>
+                  <input
+                    id="new-plan-date"
+                    type="date"
+                    min={today}
+                    value={visitDate}
+                    onChange={handleDateChange}
+                    className="w-full rounded-xl border border-[#D8D2C5] bg-[#FBF9F4] px-3.5 py-2 text-sm text-[#1E2421] focus:border-[#174D44] focus:bg-white focus:outline-none focus:ring-1 focus:ring-[#174D44]"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <PlannerEmptyState />
+          </div>
         ) : (
           <div className="flex flex-col lg:grid lg:grid-cols-12 gap-8 items-start">
             {/* Left 7 Cols: Timeline, Plan Meta Inputs, Totals */}

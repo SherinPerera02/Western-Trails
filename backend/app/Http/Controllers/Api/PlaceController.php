@@ -218,7 +218,7 @@ class PlaceController extends Controller
     }
 
     /**
-     * Admin listing: all statuses, supports ?trashed=only to show soft-deleted places.
+     * Admin listing: all statuses, supports ?trashed=only|with, ?q= search, ?page=, and ?per_page= (1-100).
      * GET /api/admin/places
      */
     public function adminIndex(Request $request): AnonymousResourceCollection
@@ -231,7 +231,23 @@ class PlaceController extends Controller
             $query->withTrashed();
         }
 
-        $places = $query->paginate(15);
+        if ($request->filled('q')) {
+            $q = trim((string) $request->input('q'));
+            $escaped = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $q);
+            $pattern = "%{$escaped}%";
+            $operator = DB::connection()->getDriverName() === 'pgsql' ? 'ILIKE' : 'LIKE';
+
+            $query->where(function ($builder) use ($operator, $pattern) {
+                $builder->where('name', $operator, $pattern)
+                    ->orWhereHas('categories', function ($catQuery) use ($operator, $pattern) {
+                        $catQuery->where('name', $operator, $pattern);
+                    });
+            });
+        }
+
+        $perPage = max(1, min(100, (int) $request->query('per_page', 15)));
+
+        $places = $query->orderByDesc('id')->paginate($perPage);
 
         return PlaceResource::collection($places);
     }

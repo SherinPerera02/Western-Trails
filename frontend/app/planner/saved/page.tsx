@@ -25,9 +25,11 @@ import { SavedPlanSummary } from "@/types/planner";
 export default function SavedPlansPage() {
   const { user, loading: authLoading } = useAuth();
   const {
+    currentPlan,
     savedPlans,
     loadSavedPlans,
     selectSavedPlan,
+    startNewPlan,
     duplicatePlan,
     deletePlan,
     showToast,
@@ -56,10 +58,13 @@ export default function SavedPlansPage() {
     if (success) {
       router.push("/planner");
     } else {
-      // 404 or not found
-      showToast("This plan no longer exists. Refreshing your list.", "error");
       loadSavedPlans();
     }
+  };
+
+  const handleCreateNewPlan = () => {
+    startNewPlan();
+    router.push("/planner");
   };
 
   const handleDuplicate = async (planId: number) => {
@@ -85,6 +90,9 @@ export default function SavedPlansPage() {
         plan_name: trimmed,
       });
       await loadSavedPlans();
+      if (currentPlan?.id === editingPlan.id) {
+        await selectSavedPlan(editingPlan.id);
+      }
       showToast("Plan renamed successfully");
       setEditingPlan(null);
     } catch (err) {
@@ -136,13 +144,14 @@ export default function SavedPlansPage() {
               </p>
             </div>
 
-            <Link
-              href="/planner"
+            <button
+              type="button"
+              onClick={handleCreateNewPlan}
               className="inline-flex items-center gap-2 rounded-xl bg-[#174D44] px-4.5 py-2.5 text-xs font-semibold text-[#FBF9F4] shadow-xs hover:bg-[#103630] transition-colors self-start sm:self-auto"
             >
               <Plus className="h-4 w-4" />
               <span>Create New Plan</span>
-            </Link>
+            </button>
           </div>
         </div>
       </section>

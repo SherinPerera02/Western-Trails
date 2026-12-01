@@ -32,6 +32,7 @@ interface ToastState {
 
 interface PlanContextType {
   currentPlan: VisitPlanDetail | null;
+  newPlanMeta: { plan_name: string; visit_date: string | null } | null;
   savedPlans: SavedPlanSummary[];
   loading: boolean;
   saving: boolean;
@@ -48,6 +49,7 @@ interface PlanContextType {
     startTime: string | null,
     notes: string | null
   ) => Promise<boolean>;
+  startNewPlan: () => void;
   clearPlan: () => Promise<boolean>;
   saveCurrentDraftToAccount: () => Promise<boolean>;
   loadSavedPlans: () => Promise<void>;
@@ -82,6 +84,10 @@ export function PlanProvider({ children }: { children: ReactNode }) {
   const { user, loading: authLoading } = useAuth();
 
   const [currentPlan, setCurrentPlan] = useState<VisitPlanDetail | null>(null);
+  const [newPlanMeta, setNewPlanMeta] = useState<{
+    plan_name: string;
+    visit_date: string | null;
+  } | null>(null);
   const [savedPlans, setSavedPlans] = useState<SavedPlanSummary[]>([]);
   const [draftIds, setDraftIds] = useState<number[]>([]);
   const [cachedPlaces, setCachedPlaces] = useState<Map<number, PlanAttraction>>(
@@ -330,7 +336,9 @@ export function PlanProvider({ children }: { children: ReactNode }) {
           }
         }
       } else {
-        // Guest user: construct draft plan from localStorage
+        // Guest user: clear any previous user's saved plans and build guest draft
+        setSavedPlans([]);
+        setNewPlanMeta(null);
         const storedIds = draftIds;
         if (storedIds.length > 0) {
           const placesMap = await ensurePlacesCached(storedIds);
@@ -401,10 +409,11 @@ export function PlanProvider({ children }: { children: ReactNode }) {
         const updated = buildGuestDraftPlan(
           nextIds,
           placesMap,
-          currentPlan?.plan_name || "My Day Trip Draft",
-          currentPlan?.visit_date || null
+          currentPlan?.plan_name || newPlanMeta?.plan_name || "My Day Trip Draft",
+          currentPlan?.visit_date ?? newPlanMeta?.visit_date ?? null
         );
         setCurrentPlan(updated);
+        setNewPlanMeta(null);
 
         showToast(`Added ${displayName} to your plan`);
         announce(`Added ${displayName} to your plan. Total stops: ${nextIds.length}.`);
@@ -417,10 +426,12 @@ export function PlanProvider({ children }: { children: ReactNode }) {
         if (!currentPlan || currentPlan.id <= 0) {
           // Create new plan
           const res = await api.post<{ data: VisitPlanDetail }>("/trip", {
-            plan_name: "My Day Trip",
+            plan_name: newPlanMeta?.plan_name?.trim() || "My Day Trip",
+            visit_date: newPlanMeta?.visit_date || null,
             attraction_ids: [attractionId],
           });
           setCurrentPlan(res.data.data);
+          setNewPlanMeta(null);
           loadSavedPlans();
         } else {
           // Append item to existing plan
@@ -450,6 +461,7 @@ export function PlanProvider({ children }: { children: ReactNode }) {
       ensurePlacesCached,
       buildGuestDraftPlan,
       currentPlan,
+      newPlanMeta,
       showToast,
       announce,
       loadSavedPlans,
@@ -602,7 +614,14 @@ export function PlanProvider({ children }: { children: ReactNode }) {
   // Update plan metadata (name, visit date)
   const updatePlanMeta = useCallback(
     async (planName?: string, visitDate?: string | null): Promise<boolean> => {
-      if (!currentPlan) return false;
+      if (!currentPlan) {
+        setNewPlanMeta((prev) => ({
+          plan_name: planName ?? prev?.plan_name ?? "My Day Trip",
+          visit_date:
+            visitDate !== undefined ? visitDate : (prev?.visit_date ?? null),
+        }));
+        return true;
+      }
 
       if (!user) {
         // Update guest plan local state
@@ -701,6 +720,20 @@ export function PlanProvider({ children }: { children: ReactNode }) {
     [currentPlan, user, showToast]
   );
 
+  // Start a fresh empty plan without deleting previously saved plans
+  const startNewPlan = useCallback(() => {
+    if (!user) {
+      setDraftIds([]);
+      try {
+        localStorage.removeItem(DRAFT_STORAGE_KEY);
+      } catch {}
+    }
+    setCurrentPlan(null);
+    setNewPlanMeta({ plan_name: "My Day Trip", visit_date: null });
+    showToast("Started a new plan. Add places to build your itinerary!", "info");
+    announce("Started a new empty visit plan.");
+  }, [user, showToast, announce]);
+
   // Clear current plan
   const clearPlan = useCallback(async (): Promise<boolean> => {
     if (!user) {
@@ -765,6 +798,7 @@ export function PlanProvider({ children }: { children: ReactNode }) {
       const plan = await fetchPlanDetails(planId);
       setLoading(false);
       if (plan) {
+        setNewPlanMeta(null);
         announce(`Loaded plan: ${plan.plan_name}`);
         return true;
       }
@@ -855,6 +889,7 @@ export function PlanProvider({ children }: { children: ReactNode }) {
     <PlanContext.Provider
       value={{
         currentPlan,
+        newPlanMeta,
         savedPlans,
         loading,
         saving,
@@ -867,6 +902,7 @@ export function PlanProvider({ children }: { children: ReactNode }) {
         reorderItems,
         updatePlanMeta,
         updateItemDetails,
+        startNewPlan,
         clearPlan,
         saveCurrentDraftToAccount,
         loadSavedPlans,

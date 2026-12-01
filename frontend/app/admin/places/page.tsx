@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useMemo } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import Link from "next/link";
 import {
   MapPin,
@@ -13,10 +13,10 @@ import {
   AlertTriangle,
   AlertCircle,
   CheckCircle2,
-  Compass,
-  Layers,
   HelpCircle,
   Archive,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
 import api, { apiError } from "@/lib/api";
 import ConfirmDialog from "@/components/admin/ConfirmDialog";
@@ -37,13 +37,33 @@ export interface PlaceListItem {
   deleted_at?: string | null;
 }
 
+interface PaginationMeta {
+  current_page: number;
+  last_page: number;
+  per_page: number;
+  total: number;
+  from: number | null;
+  to: number | null;
+}
+
 export default function AdminPlacesPage() {
   const [places, setPlaces] = useState<PlaceListItem[]>([]);
+  const [meta, setMeta] = useState<PaginationMeta>({
+    current_page: 1,
+    last_page: 1,
+    per_page: 25,
+    total: 0,
+    from: null,
+    to: null,
+  });
+  const [page, setPage] = useState(1);
+  const [perPage, setPerPage] = useState(25);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
 
-  // Filter mode: "active_all" (non-deleted places) vs "trashed" (soft-deleted places)
+  // Filter mode: "all" (non-deleted places) vs "trashed" (soft-deleted places)
   const [viewMode, setViewMode] = useState<"all" | "trashed">("all");
 
   // Notifications
@@ -54,55 +74,82 @@ export default function AdminPlacesPage() {
 
   // Delete dialog state (naming the place REQ-097, REQ-098)
   const [placeToDelete, setPlaceToDelete] = useState<PlaceListItem | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
   // Restore state
   const [isRestoringId, setIsRestoringId] = useState<number | null>(null);
 
-  const fetchPlaces = async (isBackground = false) => {
-    if (!isBackground) setLoading(true);
-    else setRefreshing(true);
+  const requestCounterRef = useRef(0);
 
-    try {
-      const url =
-        viewMode === "trashed"
-          ? "/admin/places?trashed=only"
-          : "/admin/places";
+  // Debounce search query and reset to page 1 on search change
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchQuery.trim());
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
 
-      const res = await api.get(url);
-      if (res.data?.data) {
-        setPlaces(res.data.data);
+  const fetchPlaces = useCallback(
+    async (isBackground = false) => {
+      const reqId = ++requestCounterRef.current;
+      if (!isBackground) setLoading(true);
+      else setRefreshing(true);
+
+      try {
+        const params: Record<string, string | number> = {
+          page,
+          per_page: perPage,
+        };
+        if (viewMode === "trashed") {
+          params.trashed = "only";
+        }
+        if (debouncedSearch) {
+          params.q = debouncedSearch;
+        }
+
+        const res = await api.get("/admin/places", { params });
+        if (reqId !== requestCounterRef.current) return;
+
+        if (Array.isArray(res.data?.data)) {
+          setPlaces(res.data.data);
+        }
+        if (res.data?.meta) {
+          setMeta({
+            current_page: res.data.meta.current_page ?? 1,
+            last_page: res.data.meta.last_page ?? 1,
+            per_page: res.data.meta.per_page ?? perPage,
+            total: res.data.meta.total ?? 0,
+            from: res.data.meta.from ?? null,
+            to: res.data.meta.to ?? null,
+          });
+        }
+      } catch (err) {
+        if (reqId !== requestCounterRef.current) return;
+        setNotification({
+          type: "error",
+          message: apiError(err) || "Failed to load places.",
+        });
+      } finally {
+        if (reqId === requestCounterRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
-    } catch (err) {
-      setNotification({
-        type: "error",
-        message: apiError(err) || "Failed to load places.",
-      });
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  };
+    },
+    [viewMode, page, perPage, debouncedSearch]
+  );
 
   useEffect(() => {
     fetchPlaces();
-  }, [viewMode]);
-
-  // Filtered places by name search
-  const filteredPlaces = useMemo(() => {
-    if (!searchQuery.trim()) return places;
-    const q = searchQuery.toLowerCase();
-    return places.filter(
-      (p) =>
-        p.name.toLowerCase().includes(q) ||
-        p.categories?.some((c) => c.name.toLowerCase().includes(q))
-    );
-  }, [places, searchQuery]);
+  }, [fetchPlaces]);
 
   // Handle delete confirmation
   const handleDeleteConfirm = async () => {
     if (!placeToDelete) return;
     setIsDeleting(true);
+    setDeleteError(null);
 
     try {
       await api.delete(`/places/${placeToDelete.id}`);
@@ -111,12 +158,13 @@ export default function AdminPlacesPage() {
         message: `Place "${placeToDelete.name}" was deleted successfully.`,
       });
       setPlaceToDelete(null);
-      fetchPlaces(true);
+      if (places.length === 1 && page > 1) {
+        setPage((p) => p - 1);
+      } else {
+        fetchPlaces(true);
+      }
     } catch (err) {
-      setNotification({
-        type: "error",
-        message: apiError(err) || "Could not delete place.",
-      });
+      setDeleteError(apiError(err) || "Could not delete place.");
     } finally {
       setIsDeleting(false);
     }
@@ -132,7 +180,11 @@ export default function AdminPlacesPage() {
         type: "success",
         message: `Place "${place.name}" was restored successfully.`,
       });
-      fetchPlaces(true);
+      if (places.length === 1 && page > 1) {
+        setPage((p) => p - 1);
+      } else {
+        fetchPlaces(true);
+      }
     } catch (err) {
       setNotification({
         type: "error",
@@ -226,17 +278,25 @@ export default function AdminPlacesPage() {
           </span>
           <div className="flex rounded-xl bg-stone-100 p-1 border border-stone-200">
             <button
-              onClick={() => setViewMode("all")}
+              type="button"
+              onClick={() => {
+                setViewMode("all");
+                setPage(1);
+              }}
               className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all ${
                 viewMode === "all"
                   ? "bg-white text-stone-900 shadow-xs"
                   : "text-stone-600 hover:text-stone-900"
               }`}
             >
-              Active Places
+              All Places
             </button>
             <button
-              onClick={() => setViewMode("trashed")}
+              type="button"
+              onClick={() => {
+                setViewMode("trashed");
+                setPage(1);
+              }}
               className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all ${
                 viewMode === "trashed"
                   ? "bg-rose-50 text-rose-700 shadow-xs border border-rose-200"
@@ -257,7 +317,7 @@ export default function AdminPlacesPage() {
             <div className="w-8 h-8 border-3 border-[#174D44]/30 border-t-[#174D44] rounded-full animate-spin mx-auto" />
             <p className="text-stone-500 text-sm font-medium">Loading places...</p>
           </div>
-        ) : filteredPlaces.length === 0 ? (
+        ) : places.length === 0 ? (
           <div className="p-12 text-center space-y-3">
             <div className="w-12 h-12 rounded-full bg-stone-100 text-stone-400 flex items-center justify-center mx-auto">
               <MapPin className="w-6 h-6" />
@@ -266,13 +326,13 @@ export default function AdminPlacesPage() {
               {viewMode === "trashed" ? "No deleted places found" : "No places found"}
             </h3>
             <p className="text-stone-500 text-sm max-w-sm mx-auto">
-              {searchQuery
+              {debouncedSearch
                 ? "No places match the specified search term."
                 : viewMode === "trashed"
                 ? "No places are currently in the trash bin."
                 : "No places have been registered yet. Click 'Add Place' to create one."}
             </p>
-            {!searchQuery && viewMode === "all" && (
+            {!debouncedSearch && viewMode === "all" && (
               <Link
                 href="/admin/places/new"
                 className="mt-2 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#174D44] text-white text-xs font-semibold hover:bg-[#133E37] transition-colors"
@@ -283,138 +343,221 @@ export default function AdminPlacesPage() {
             )}
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm text-stone-700">
-              <thead className="bg-stone-50/80 border-b border-stone-200 text-stone-500 uppercase text-[11px] font-semibold tracking-wider">
-                <tr>
-                  <th scope="col" className="px-6 py-3.5">
-                    Place Name
-                  </th>
-                  <th scope="col" className="px-6 py-3.5">
-                    Categories
-                  </th>
-                  <th scope="col" className="px-6 py-3.5 text-center">
-                    Status
-                  </th>
-                  <th scope="col" className="px-6 py-3.5 text-center">
-                    Distance (Panadura Base)
-                  </th>
-                  <th scope="col" className="px-6 py-3.5 text-right">
-                    Actions
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-stone-100">
-                {filteredPlaces.map((place) => {
-                  const dist = place.distance_km;
-                  const exceeds25 = dist !== null && dist !== undefined && dist > 25;
+          <>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm text-stone-700">
+                <thead className="bg-stone-50/80 border-b border-stone-200 text-stone-500 uppercase text-[11px] font-semibold tracking-wider">
+                  <tr>
+                    <th scope="col" className="px-6 py-3.5">
+                      Place Name
+                    </th>
+                    <th scope="col" className="px-6 py-3.5">
+                      Categories
+                    </th>
+                    <th scope="col" className="px-6 py-3.5 text-center">
+                      Status
+                    </th>
+                    <th scope="col" className="px-6 py-3.5 text-center">
+                      Distance (Panadura Base)
+                    </th>
+                    <th scope="col" className="px-6 py-3.5 text-right">
+                      Actions
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-stone-100">
+                  {places.map((place) => {
+                    const dist = place.distance_km;
+                    const exceeds25 = dist !== null && dist !== undefined && dist > 25;
 
-                  return (
-                    <tr
-                      key={place.id}
-                      className="hover:bg-stone-50/70 transition-colors group"
-                    >
-                      {/* Name */}
-                      <td className="px-6 py-4 font-semibold text-stone-900 whitespace-nowrap">
-                        <div className="flex items-center gap-2.5">
-                          <span className="w-2.5 h-2.5 rounded-full bg-[#174D44]/30 group-hover:bg-[#174D44] transition-colors" />
-                          <span>{place.name}</span>
-                        </div>
-                      </td>
+                    return (
+                      <tr
+                        key={place.id}
+                        className="hover:bg-stone-50/70 transition-colors group"
+                      >
+                        {/* Name */}
+                        <td className="px-6 py-4 font-semibold text-stone-900 whitespace-nowrap">
+                          <div className="flex items-center gap-2.5">
+                            <span className="w-2.5 h-2.5 rounded-full bg-[#174D44]/30 group-hover:bg-[#174D44] transition-colors" />
+                            <span>{place.name}</span>
+                          </div>
+                        </td>
 
-                      {/* Categories */}
-                      <td className="px-6 py-4">
-                        <div className="flex flex-wrap gap-1.5 max-w-xs">
-                          {place.categories && place.categories.length > 0 ? (
-                            place.categories.map((c) => (
-                              <span
-                                key={c.id}
-                                className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-stone-100 text-stone-700 border border-stone-200"
-                              >
-                                {c.name}
-                              </span>
-                            ))
-                          ) : (
-                            <span className="text-stone-300 italic text-xs">None</span>
-                          )}
-                        </div>
-                      </td>
-
-                      {/* Status */}
-                      <td className="px-6 py-4 text-center whitespace-nowrap">
-                        {place.status === "active" ? (
-                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 border border-emerald-200">
-                            Active
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-stone-100 text-stone-600 border border-stone-200">
-                            Inactive
-                          </span>
-                        )}
-                      </td>
-
-                      {/* Distance */}
-                      <td className="px-6 py-4 text-center whitespace-nowrap">
-                        {dist !== null && dist !== undefined ? (
-                          <div className="inline-flex items-center gap-1.5">
-                            <span
-                              className={`text-xs font-semibold ${
-                                exceeds25 ? "text-amber-700 font-bold" : "text-stone-700"
-                              }`}
-                            >
-                              {dist.toFixed(2)} km
-                            </span>
-                            {exceeds25 && (
-                              <span
-                                title="Warning: Exceeds 25 km tourism radius guideline"
-                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300"
-                              >
-                                <AlertTriangle className="w-3 h-3 text-amber-600" />
-                                <span>&gt; 25 km</span>
-                              </span>
+                        {/* Categories */}
+                        <td className="px-6 py-4">
+                          <div className="flex flex-wrap gap-1.5 max-w-xs">
+                            {place.categories && place.categories.length > 0 ? (
+                              place.categories.map((c) => (
+                                <span
+                                  key={c.id}
+                                  className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-stone-100 text-stone-700 border border-stone-200"
+                                >
+                                  {c.name}
+                                </span>
+                              ))
+                            ) : (
+                              <span className="text-stone-300 italic text-xs">None</span>
                             )}
                           </div>
-                        ) : (
-                          <span className="text-stone-400 text-xs">--</span>
-                        )}
-                      </td>
+                        </td>
 
-                      {/* Actions */}
-                      <td className="px-6 py-4 text-right whitespace-nowrap">
-                        {viewMode === "trashed" ? (
-                          <button
-                            onClick={() => handleRestore(place)}
-                            disabled={isRestoringId === place.id}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-semibold transition-colors disabled:opacity-50"
-                          >
-                            <RotateCcw className={`w-3.5 h-3.5 ${isRestoringId === place.id ? "animate-spin" : ""}`} />
-                            <span>Restore</span>
-                          </button>
-                        ) : (
-                          <div className="inline-flex items-center gap-1.5">
-                            <Link
-                              href={`/admin/places/${place.id}/edit`}
-                              title="Edit Place"
-                              className="p-1.5 rounded-lg text-stone-600 hover:text-[#174D44] hover:bg-emerald-50 transition-colors"
-                            >
-                              <Pencil className="w-4 h-4" />
-                            </Link>
+                        {/* Status */}
+                        <td className="px-6 py-4 text-center whitespace-nowrap">
+                          {place.status === "active" ? (
+                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                              Active
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-stone-100 text-stone-600 border border-stone-200">
+                              Inactive
+                            </span>
+                          )}
+                        </td>
+
+                        {/* Distance */}
+                        <td className="px-6 py-4 text-center whitespace-nowrap">
+                          {dist !== null && dist !== undefined ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              <span
+                                className={`text-xs font-semibold ${
+                                  exceeds25 ? "text-amber-700 font-bold" : "text-stone-700"
+                                }`}
+                              >
+                                {dist.toFixed(2)} km
+                              </span>
+                              {exceeds25 && (
+                                <span
+                                  title="Warning: Exceeds 25 km tourism radius guideline"
+                                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300"
+                                >
+                                  <AlertTriangle className="w-3 h-3 text-amber-600" />
+                                  <span>&gt; 25 km</span>
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-stone-400 text-xs">--</span>
+                          )}
+                        </td>
+
+                        {/* Actions */}
+                        <td className="px-6 py-4 text-right whitespace-nowrap">
+                          {viewMode === "trashed" ? (
                             <button
-                              onClick={() => setPlaceToDelete(place)}
-                              title="Delete Place"
-                              className="p-1.5 rounded-lg text-stone-600 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                              type="button"
+                              onClick={() => handleRestore(place)}
+                              disabled={isRestoringId === place.id}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-semibold transition-colors disabled:opacity-50"
                             >
-                              <Trash2 className="w-4 h-4" />
+                              <RotateCcw className={`w-3.5 h-3.5 ${isRestoringId === place.id ? "animate-spin" : ""}`} />
+                              <span>Restore</span>
                             </button>
-                          </div>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                          ) : (
+                            <div className="inline-flex items-center gap-1.5">
+                              <Link
+                                href={`/admin/places/${place.id}/edit`}
+                                title="Edit Place"
+                                aria-label={`Edit ${place.name}`}
+                                className="p-1.5 rounded-lg text-stone-600 hover:text-[#174D44] hover:bg-emerald-50 transition-colors"
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </Link>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDeleteError(null);
+                                  setPlaceToDelete(place);
+                                }}
+                                title="Delete Place"
+                                aria-label={`Delete ${place.name}`}
+                                className="p-1.5 rounded-lg text-stone-600 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Pagination Footer */}
+            <div className="px-6 py-3.5 border-t border-stone-100 bg-stone-50/50 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-stone-600">
+              <div className="flex items-center gap-3">
+                <span>
+                  Showing{" "}
+                  <strong className="text-stone-900">
+                    {meta.from ?? 1}–{meta.to ?? places.length}
+                  </strong>{" "}
+                  of <strong className="text-stone-900">{meta.total}</strong>{" "}
+                  {meta.total === 1 ? "place" : "places"}
+                </span>
+                <label className="inline-flex items-center gap-1.5">
+                  <span className="text-stone-400">Rows:</span>
+                  <select
+                    value={perPage}
+                    onChange={(e) => {
+                      setPerPage(Number(e.target.value));
+                      setPage(1);
+                    }}
+                    className="rounded-lg border border-stone-200 bg-white px-2 py-1 text-xs font-medium text-stone-700 focus:outline-hidden focus:ring-2 focus:ring-[#174D44]"
+                  >
+                    {[15, 25, 50, 100].map((size) => (
+                      <option key={size} value={size}>
+                        {size}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              {meta.last_page > 1 && (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setPage((p) => Math.max(1, p - 1))}
+                    disabled={meta.current_page <= 1 || loading}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-stone-200 bg-white text-stone-700 font-medium hover:bg-stone-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                    <span>Prev</span>
+                  </button>
+
+                  {Array.from({ length: meta.last_page }, (_, idx) => idx + 1).map(
+                    (pageNum) => (
+                      <button
+                        key={pageNum}
+                        type="button"
+                        onClick={() => setPage(pageNum)}
+                        className={`min-w-[30px] px-2.5 py-1.5 rounded-lg font-semibold transition-colors ${
+                          pageNum === meta.current_page
+                            ? "bg-[#174D44] text-white shadow-xs"
+                            : "border border-stone-200 bg-white text-stone-700 hover:bg-stone-50"
+                        }`}
+                      >
+                        {pageNum}
+                      </button>
+                    )
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPage((p) => Math.min(meta.last_page, p + 1))
+                    }
+                    disabled={meta.current_page >= meta.last_page || loading}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-stone-200 bg-white text-stone-700 font-medium hover:bg-stone-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                  >
+                    <span>Next</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+            </div>
+          </>
         )}
       </div>
 
@@ -422,7 +565,7 @@ export default function AdminPlacesPage() {
       <div className="flex items-center gap-2 text-xs text-stone-400 px-1">
         <HelpCircle className="w-3.5 h-3.5 text-stone-400" />
         <span>
-          Distances are calculated from Panadura base coordinates (6.7132, 79.9074). Places with &gt; 25 km exceed the recommended regional boundary guideline.
+          Distances are calculated from Panadura base coordinates (6.7133, 79.9026). Places with &gt; 25 km exceed the recommended regional boundary guideline.
         </span>
       </div>
 
@@ -435,8 +578,12 @@ export default function AdminPlacesPage() {
         confirmLabel="Delete Place"
         isDestructive={true}
         isLoading={isDeleting}
+        errorMessage={deleteError}
         onConfirm={handleDeleteConfirm}
-        onCancel={() => setPlaceToDelete(null)}
+        onCancel={() => {
+          setDeleteError(null);
+          setPlaceToDelete(null);
+        }}
       />
     </div>
   );
